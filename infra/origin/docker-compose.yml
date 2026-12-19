@@ -1,0 +1,105 @@
+# musica2cd Origin stack (runs on Docker host alongside external `musica2cd-mb-net`).
+# All persistent data uses Docker named volumes under /var/lib/docker (187G XFS).
+# API listens on :4100 for your existing Cloudflare Tunnel (Proxmox CT 106) or reverse proxy.
+services:
+  app-db:
+    image: postgres:17-alpine
+    container_name: musica2cd-app-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: musica2cd
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD}
+      POSTGRES_DB: musica2cd
+    volumes:
+      - app-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U musica2cd -d musica2cd"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal
+
+  redis:
+    image: redis:7-alpine
+    container_name: musica2cd-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - internal
+
+  api:
+    build:
+      context: ../..
+      dockerfile: infra/origin/Dockerfile.api
+    container_name: musica2cd-api
+    restart: unless-stopped
+    depends_on:
+      app-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 4100
+      APP_DATABASE_URL: postgres://musica2cd:${APP_DB_PASSWORD}@app-db:5432/musica2cd
+      MUSICBRAINZ_DATABASE_URL: postgres://mb_readonly:${MB_READONLY_PASSWORD}@musicbrainz-db:5432/musicbrainz_db
+      REDIS_URL: redis://redis:6379
+      ORIGIN_SECRET: ${ORIGIN_SECRET:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://musica2cd.mobulum.com}
+      DISCOGS_TOKEN: ${DISCOGS_TOKEN:-}
+      MAX_PLAYLIST_TRACKS: ${MAX_PLAYLIST_TRACKS:-500}
+    ports:
+      - "4100:4100"
+    networks:
+      - internal
+      - musica2cd-mb-net
+
+  worker:
+    build:
+      context: ../..
+      dockerfile: infra/origin/Dockerfile.worker
+    container_name: musica2cd-worker
+    restart: unless-stopped
+    depends_on:
+      app-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      APP_DATABASE_URL: postgres://musica2cd:${APP_DB_PASSWORD}@app-db:5432/musica2cd
+      MUSICBRAINZ_DATABASE_URL: postgres://mb_readonly:${MB_READONLY_PASSWORD}@musicbrainz-db:5432/musicbrainz_db
+      REDIS_URL: redis://redis:6379
+      SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
+      SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
+      SPOTIFY_PATHFINDER_HASH: ${SPOTIFY_PATHFINDER_HASH:-}
+      TIDAL_CLIENT_ID: ${TIDAL_CLIENT_ID:-}
+      TIDAL_CLIENT_SECRET: ${TIDAL_CLIENT_SECRET:-}
+      APPLE_MUSIC_ENABLED: ${APPLE_MUSIC_ENABLED:-false}
+      APPLE_MUSIC_DEVELOPER_TOKEN: ${APPLE_MUSIC_DEVELOPER_TOKEN:-}
+      DISCOGS_TOKEN: ${DISCOGS_TOKEN:-}
+      MAX_PLAYLIST_TRACKS: ${MAX_PLAYLIST_TRACKS:-500}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+    networks:
+      - internal
+      - musica2cd-mb-net
+
+volumes:
+  app-pgdata:
+    name: musica2cd-app-pgdata
+  redis-data:
+    name: musica2cd-redis-data
+
+networks:
+  internal:
+    driver: bridge
+  musica2cd-mb-net:
+    external: true

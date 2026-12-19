@@ -1,0 +1,15 @@
+# Compose override layered on top of official metabrainz/musicbrainz-docker.
+# Attaches the `db` service to the shared `musica2cd-mb-net` network with alias `musicbrainz-db`
+# so the musica2cd API & worker containers can query it read-only without exposing port 5432.
+services:
+  db:
+    networks:
+      default: {}
+      musica2cd-mb-net:
+        aliases:
+          - musicbrainz-db
+
+networks:
+  musica2cd-mb-net:
+    name: musica2cd-mb-net
+    driver: bridge

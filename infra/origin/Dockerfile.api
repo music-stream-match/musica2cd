@@ -1,0 +1,24 @@
+FROM node:24-slim AS base
+RUN corepack enable && corepack prepare pnpm@11.0.0 --activate
+WORKDIR /app
+
+FROM base AS build
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY packages/shared/package.json packages/shared/
+COPY packages/streaming-clients/package.json packages/streaming-clients/
+COPY packages/musicbrainz-client/package.json packages/musicbrainz-client/
+COPY apps/api/package.json apps/api/
+RUN pnpm install --filter @musica2cd/api... --no-frozen-lockfile
+
+COPY packages/shared packages/shared
+COPY packages/streaming-clients packages/streaming-clients
+COPY packages/musicbrainz-client packages/musicbrainz-client
+COPY apps/api apps/api
+RUN pnpm --filter @musica2cd/api... build
+
+FROM base AS runtime
+ENV NODE_ENV=production
+COPY --from=build /app /app
+WORKDIR /app/apps/api
+EXPOSE 4100
+CMD ["node", "dist/server.js"]

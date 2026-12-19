@@ -1,0 +1,15 @@
+name = "musica2cd-edge-worker"
+main = "src/index.ts"
+compatibility_date = "2025-03-01"
+
+# Attach custom domain in Cloudflare Dashboard or routes:
+# routes = [{ pattern = "api.musica2cd.mobulum.com", custom_domain = true }]
+
+[vars]
+ALLOWED_ORIGINS = "https://musica2cd.mobulum.com,http://localhost:3000"
+ANALYZE_RATE_LIMIT_PER_MIN = "10"
+READ_RATE_LIMIT_PER_MIN = "120"
+
+# Set secrets via:
+#   wrangler secret put ORIGIN_API_URL   (e.g. https://origin-api.musica2cd.mobulum.com via cloudflared)
+#   wrangler secret put ORIGIN_SECRET    (shared secret matching Origin API X-Origin-Secret)

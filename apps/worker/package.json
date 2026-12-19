@@ -1,0 +1,33 @@
+{
+  "name": "@musica2cd/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/worker.js",
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.json",
+    "dev": "tsx watch src/worker.ts",
+    "start": "node dist/worker.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "lint": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@musica2cd/musicbrainz-client": "workspace:*",
+    "@musica2cd/shared": "workspace:*",
+    "@musica2cd/streaming-clients": "workspace:*",
+    "bullmq": "^5.45.2",
+    "drizzle-orm": "^0.41.0",
+    "ioredis": "^5.6.0",
+    "nanoid": "^5.1.5",
+    "pg": "^8.14.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "@types/pg": "^8.11.11",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.1"
+  }
+}

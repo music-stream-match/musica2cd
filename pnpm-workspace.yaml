@@ -1,0 +1,12 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+allowBuilds:
+  esbuild: true
+  msgpackr-extract: true
+  workerd: true
+
+onlyBuiltDependencies:
+  - esbuild
+  - msgpackr-extract
+  - workerd
