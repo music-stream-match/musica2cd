@@ -7,8 +7,8 @@ import {
   type CdStatus,
   type MatchMethod,
 } from "@musica2cd/shared";
-import { searchDiscogsCdEditions, type DiscogsFallbackConfig } from "./discogs.client";
-import type { SqlExecutor } from "./pool";
+import { searchDiscogsCdEditions, type DiscogsFallbackConfig } from "./discogs.client.js";
+import type { SqlExecutor } from "./pool.js";
 import {
   findReleaseGroupsByArtistAlbum,
   findReleaseGroupsByBarcode,
@@ -17,7 +17,7 @@ import {
   getReleaseGroupTags,
   type RawReleaseRow,
   type ReleaseGroupCandidate,
-} from "./queries";
+} from "./queries.js";
 
 export interface AlbumLookupInput {
   artist: string;

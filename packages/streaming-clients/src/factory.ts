@@ -1,9 +1,9 @@
 import { parsePlaylistUrl } from "@musica2cd/shared";
-import { fetchAppleMusicPlaylist } from "./apple.client";
-import { fetchDeezerPlaylist } from "./deezer.client";
-import { fetchSpotifyPlaylist } from "./spotify.client";
-import { fetchTidalPlaylist } from "./tidal.client";
-import { StreamingClientError, type FetchedPlaylist, type PlaylistFetcherOptions, type StreamingClientsConfig } from "./types";
+import { fetchAppleMusicPlaylist } from "./apple.client.js";
+import { fetchDeezerPlaylist } from "./deezer.client.js";
+import { fetchSpotifyPlaylist } from "./spotify.client.js";
+import { fetchTidalPlaylist } from "./tidal.client.js";
+import { StreamingClientError, type FetchedPlaylist, type PlaylistFetcherOptions, type StreamingClientsConfig } from "./types.js";
 
 export const fetchPublicPlaylist = async (
   url: string,

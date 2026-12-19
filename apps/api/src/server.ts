@@ -9,10 +9,10 @@ import { and, desc, eq, gte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import IORedis from "ioredis";
 import pg from "pg";
-import { buildApiApp } from "./app";
-import { loadApiConfig } from "./config";
-import { ensureAppDatabaseSchema } from "./db/migrate";
-import { analysisJobs, reports } from "./db/schema";
+import { buildApiApp } from "./app.js";
+import { loadApiConfig } from "./config.js";
+import { ensureAppDatabaseSchema } from "./db/migrate.js";
+import { analysisJobs, reports } from "./db/schema.js";
 
 export const ANALYZE_QUEUE_NAME = "musica2cd-analyze";
 

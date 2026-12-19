@@ -1,4 +1,4 @@
-import type { CdEdition, CdTier } from "./schemas/domain";
+import type { CdEdition, CdTier } from "./schemas/domain.js";
 
 export const STANDARD_CD_FORMATS = new Set([
   "cd",

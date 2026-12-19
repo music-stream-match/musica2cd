@@ -1,4 +1,4 @@
-import type { SqlExecutor } from "./pool";
+import type { SqlExecutor } from "./pool.js";
 
 export interface ReleaseGroupCandidate {
   id: number;

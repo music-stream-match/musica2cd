@@ -1,4 +1,4 @@
-import type { StreamingPlatform } from "./schemas/domain";
+import type { StreamingPlatform } from "./schemas/domain.js";
 
 export interface ParsedPlaylistUrl {
   platform: StreamingPlatform;

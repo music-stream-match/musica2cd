@@ -1,5 +1,5 @@
-import { BUILTIN_COMPOSITE_ARTISTS, normalizeText, splitArtistsWithWhitelist, stripAlbumEditionSuffix } from "./normalization";
-import type { PlaylistTrack, ReportTrack } from "./schemas/domain";
+import { BUILTIN_COMPOSITE_ARTISTS, normalizeText, splitArtistsWithWhitelist, stripAlbumEditionSuffix } from "./normalization.js";
+import type { PlaylistTrack, ReportTrack } from "./schemas/domain.js";
 
 export interface GroupedAlbum {
   albumKey: string;

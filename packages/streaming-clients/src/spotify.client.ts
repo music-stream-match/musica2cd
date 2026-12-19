@@ -1,5 +1,5 @@
 import type { PlaylistTrack } from "@musica2cd/shared";
-import { chunkArray, extractYear, StreamingClientError, type FetchedPlaylist, type PlaylistFetcherOptions } from "./types";
+import { chunkArray, extractYear, StreamingClientError, type FetchedPlaylist, type PlaylistFetcherOptions } from "./types.js";
 
 export interface SpotifyAuthConfig {
   clientId?: string;

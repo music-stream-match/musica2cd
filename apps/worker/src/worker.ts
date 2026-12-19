@@ -25,7 +25,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import IORedis from "ioredis";
 import { nanoid } from "nanoid";
 import pg from "pg";
-import { loadWorkerConfig } from "./config";
+import { loadWorkerConfig } from "./config.js";
 
 const ANALYZE_QUEUE_NAME = "musica2cd-analyze";
 

@@ -1,5 +1,5 @@
 import type { PlaylistTrack } from "@musica2cd/shared";
-import { extractYear, StreamingClientError, type FetchedPlaylist, type PlaylistFetcherOptions } from "./types";
+import { extractYear, StreamingClientError, type FetchedPlaylist, type PlaylistFetcherOptions } from "./types.js";
 
 interface DeezerTrackPayload {
   id: number;
