@@ -27,4 +27,9 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "NOTICE: CLOUDFLARE_API_TOKEN secret is not configured; skipping CI deploy (deploy locally via 'npx wrangler deploy')."
+            exit 0
+          fi
+          npx wrangler deploy
