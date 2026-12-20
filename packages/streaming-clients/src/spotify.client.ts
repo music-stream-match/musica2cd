@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type { PlaylistTrack } from "@musica2cd/shared";
 import { chunkArray, extractYear, StreamingClientError, type FetchedPlaylist, type PlaylistFetcherOptions } from "./types.js";
 
@@ -22,9 +23,125 @@ interface SpotifyApiTrack {
 }
 
 const DEFAULT_PATHFINDER_HASH = "a65e12194ed5fc443a1cdebed5fabe33ca5b07b987185d63c72483867ad13cb4";
-const WEB_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+const WEB_USER_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+const SPOTIFY_TOTP_SECRET = ',7/*F("rLJ2oxaKL^f+E1xvP@N';
+const SPOTIFY_TOTP_VERSION = 61;
 
 let cachedAppToken: { value: string; expiresAt: number } | null = null;
+let cachedWebToken: { value: string; expiresAt: number } | null = null;
+let cachedClientToken: { value: string; expiresAt: number } | null = null;
+
+const generateSpotifyTotp = (timestamp: number = Date.now()): { totp: string; totpServer: string; totpVer: string } => {
+  const transformed = SPOTIFY_TOTP_SECRET.split("").map((char, index) => char.charCodeAt(0) ^ ((index % 33) + 9));
+  const secretBuffer = Buffer.from(transformed.join(""), "utf8");
+  const counter = Math.floor(timestamp / 1000 / 30);
+  const timeBuffer = Buffer.alloc(8);
+  timeBuffer.writeBigUInt64BE(BigInt(counter));
+
+  const hmac = crypto.createHmac("sha1", secretBuffer).update(timeBuffer).digest();
+  const offset = (hmac[hmac.length - 1] ?? 0) & 0x0f;
+  const code =
+    ((((hmac[offset] ?? 0) & 0x7f) << 24) |
+      (((hmac[offset + 1] ?? 0) & 0xff) << 16) |
+      (((hmac[offset + 2] ?? 0) & 0xff) << 8) |
+      ((hmac[offset + 3] ?? 0) & 0xff)) %
+    1_000_000;
+
+  const totp = String(code).padStart(6, "0");
+  return { totp, totpServer: totp, totpVer: String(SPOTIFY_TOTP_VERSION) };
+};
+
+const getSpotifyWebToken = async (fetchImpl: typeof fetch): Promise<string> => {
+  if (cachedWebToken && cachedWebToken.expiresAt > Date.now() + 30_000) {
+    return cachedWebToken.value;
+  }
+
+  const { totp, totpServer, totpVer } = generateSpotifyTotp();
+  const params = new URLSearchParams({
+    reason: "init",
+    productType: "web-player",
+    totp,
+    totpServer,
+    totpVer,
+  });
+
+  const tokenRes = await fetchImpl(`https://open.spotify.com/api/token?${params.toString()}`, {
+    headers: {
+      accept: "*/*",
+      referer: "https://open.spotify.com/",
+      "user-agent": WEB_USER_AGENT,
+    },
+  });
+  if (!tokenRes.ok) {
+    throw new StreamingClientError("UPSTREAM_ERROR", `Spotify web token failed (${tokenRes.status})`, tokenRes.status);
+  }
+  const tokenJson = (await tokenRes.json()) as {
+    accessToken?: string;
+    accessTokenExpirationTimestampMs?: number;
+  };
+  if (!tokenJson.accessToken) {
+    throw new StreamingClientError("UPSTREAM_ERROR", "Spotify web token missing accessToken");
+  }
+
+  cachedWebToken = {
+    value: tokenJson.accessToken,
+    expiresAt: tokenJson.accessTokenExpirationTimestampMs
+      ? tokenJson.accessTokenExpirationTimestampMs - 60_000
+      : Date.now() + 3_600_000,
+  };
+  return cachedWebToken.value;
+};
+
+const getSpotifyClientToken = async (fetchImpl: typeof fetch): Promise<string> => {
+  if (cachedClientToken && cachedClientToken.expiresAt > Date.now() + 30_000) {
+    return cachedClientToken.value;
+  }
+
+  const clientTokenRes = await fetchImpl("https://clienttoken.spotify.com/v1/clienttoken", {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_data: {
+        client_version: "1.2.52.442",
+        client_id: "d8a5ed958d274c2e8ee717e6a4b0971d",
+        js_sdk_data: {},
+      },
+    }),
+  });
+  if (!clientTokenRes.ok) {
+    return "";
+  }
+  const clientTokenJson = (await clientTokenRes.json()) as {
+    granted_token?: { token?: string; expires_after_seconds?: number };
+  };
+  const token = clientTokenJson.granted_token?.token ?? "";
+  if (token) {
+    cachedClientToken = {
+      value: token,
+      expiresAt: Date.now() + ((clientTokenJson.granted_token?.expires_after_seconds ?? 3600) - 60) * 1000,
+    };
+  }
+  return token;
+};
+
+const fetchSpotifyOembedMeta = async (
+  playlistId: string,
+  fetchImpl: typeof fetch,
+): Promise<{ title?: string; coverUrl?: string }> => {
+  try {
+    const res = await fetchImpl(
+      `https://open.spotify.com/oembed?url=${encodeURIComponent(`https://open.spotify.com/playlist/${playlistId}`)}`,
+      { headers: { "user-agent": WEB_USER_AGENT } },
+    );
+    if (!res.ok) return {};
+    const data = (await res.json()) as { title?: string; thumbnail_url?: string };
+    return { title: data.title || undefined, coverUrl: data.thumbnail_url || undefined };
+  } catch {
+    return {};
+  }
+};
 
 const getSpotifyAppToken = async (auth: SpotifyAuthConfig, fetchImpl: typeof fetch): Promise<string> => {
   if (!auth.clientId || !auth.clientSecret) {
@@ -122,7 +239,9 @@ const fetchSpotifyOfficialPlaylist = async (
   for (const batch of chunkArray(uniqueAlbumIds, 20)) {
     const res = await fetchImpl(`https://api.spotify.com/v1/albums?ids=${batch.join(",")}`, { headers });
     if (!res.ok) continue;
-    const data = (await res.json()) as { albums?: Array<{ id: string; external_ids?: { upc?: string; ean?: string } } | null> };
+    const data = (await res.json()) as {
+      albums?: Array<{ id: string; external_ids?: { upc?: string; ean?: string } } | null>;
+    };
     for (const album of data.albums ?? []) {
       const code = album?.external_ids?.upc ?? album?.external_ids?.ean;
       if (album?.id && code) albumUpcMap.set(album.id, code);
@@ -156,8 +275,8 @@ const fetchSpotifyOfficialPlaylist = async (
 };
 
 /**
- * Fallback for Spotify editorial playlists (e.g., 37i9dQZF1...) that return 404/403 on Client Credentials API.
- * Mirrors the web Pathfinder pattern used in radiomore's @radiomore/spotify library.
+ * Fallback for Spotify playlists returning 403/404 on Client Credentials API
+ * (editorial playlists and non-Premium app owners). Uses anonymous TOTP web token + Pathfinder API.
  */
 const fetchSpotifyPathfinderPlaylist = async (
   playlistId: string,
@@ -165,39 +284,17 @@ const fetchSpotifyPathfinderPlaylist = async (
   maxTracks: number,
   fetchImpl: typeof fetch,
 ): Promise<FetchedPlaylist> => {
-  const tokenRes = await fetchImpl(
-    "https://open.spotify.com/get_access_token?reason=transport&productType=web_player",
-    { headers: { "user-agent": WEB_USER_AGENT } },
-  );
-  if (!tokenRes.ok) {
-    throw new StreamingClientError("UPSTREAM_ERROR", `Spotify web token failed (${tokenRes.status})`, tokenRes.status);
-  }
-  const tokenJson = (await tokenRes.json()) as { accessToken?: string };
-  if (!tokenJson.accessToken) {
-    throw new StreamingClientError("UPSTREAM_ERROR", "Spotify web token missing accessToken");
-  }
-
-  const clientTokenRes = await fetchImpl("https://clienttoken.spotify.com/v1/clienttoken", {
-    method: "POST",
-    headers: { Accept: "application/json", "Content-Type": "application/json" },
-    body: JSON.stringify({
-      client_data: {
-        client_version: "1.2.60.0",
-        client_id: "d8a5ed958d274c2e8ee717e6a4b0971d",
-        js_sdk_data: { device_brand: "unknown", device_model: "unknown", os: "macos", os_version: "unknown", device_id: "web", device_type: "computer" },
-      },
-    }),
-  });
-  const clientTokenJson = clientTokenRes.ok
-    ? ((await clientTokenRes.json()) as { granted_token?: { token?: string } })
-    : undefined;
-  const clientToken = clientTokenJson?.granted_token?.token ?? "";
+  const [webToken, clientToken, oembed] = await Promise.all([
+    getSpotifyWebToken(fetchImpl),
+    getSpotifyClientToken(fetchImpl),
+    fetchSpotifyOembedMeta(playlistId, fetchImpl),
+  ]);
 
   const tracks: PlaylistTrack[] = [];
   let offset = 0;
   let totalCount = 0;
-  let playlistName = "Spotify Playlist";
-  let coverUrl: string | undefined;
+  let playlistName = oembed.title ?? "Spotify Playlist";
+  let coverUrl: string | undefined = oembed.coverUrl;
 
   while (tracks.length < maxTracks) {
     const payload = {
@@ -216,7 +313,7 @@ const fetchSpotifyPathfinderPlaylist = async (
       method: "POST",
       headers: {
         accept: "application/json",
-        authorization: `Bearer ${tokenJson.accessToken}`,
+        authorization: `Bearer ${webToken}`,
         "client-token": clientToken,
         "content-type": "application/json;charset=UTF-8",
         origin: "https://open.spotify.com",
@@ -323,4 +420,6 @@ export const fetchSpotifyPlaylist = async (
 
 export const resetSpotifyTokenCache = (): void => {
   cachedAppToken = null;
+  cachedWebToken = null;
+  cachedClientToken = null;
 };

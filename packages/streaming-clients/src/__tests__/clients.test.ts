@@ -111,8 +111,11 @@ describe("streaming-clients", () => {
       if (url.includes("api.spotify.com/v1/playlists/")) {
         return jsonResponse({ error: { status: 404, message: "Not found" } }, 404);
       }
-      if (url.includes("get_access_token")) {
+      if (url.includes("open.spotify.com/api/token")) {
         return jsonResponse({ accessToken: "sp-web-tok" });
+      }
+      if (url.includes("open.spotify.com/oembed")) {
+        return jsonResponse({ title: "Editorial Playlist", thumbnail_url: "https://img/cover.jpg" });
       }
       if (url.includes("clienttoken.spotify.com")) {
         return jsonResponse({ granted_token: { token: "sp-client-tok" } });
