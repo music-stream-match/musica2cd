@@ -50,6 +50,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                 >
                   musica
                 </a>
+                <Link href="/privacy/" className="transition hover:text-white">
+                  Privacy Policy
+                </Link>
               </nav>
             </div>
           </header>
@@ -64,7 +67,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               <a href="https://api-musica.mobulum.com" className="underline hover:text-white">
                 api-musica.mobulum.com
               </a>{" "}
-              mappings. Open & free.
+              mappings. Open & free. ·{" "}
+              <Link href="/privacy/" className="underline hover:text-white">
+                Privacy Policy
+              </Link>
             </p>
           </footer>
         </Providers>
