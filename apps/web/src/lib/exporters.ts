@@ -1,4 +1,5 @@
 import type { AnalysisReport } from "@musica2cd/shared";
+import type { LibraryCdItem } from "@/lib/storage";
 
 const escapeCsv = (value: string | number | undefined | null): string => {
   const str = String(value ?? "");
@@ -68,6 +69,24 @@ export const reportToMarkdown = (report: AnalysisReport): string => {
     const status = album.cdStatus === "FOUND" ? "CD" : "No CD";
     lines.push(
       `| ${album.artist} | ${album.albumTitle} | ${status} | ${ed?.format ?? "-"} | ${ed?.country ?? "-"} | ${ed?.year ?? "-"} | ${ed?.label ?? "-"} | ${ed?.catalogNumber ?? "-"} | ${ed?.barcode ?? "-"} |`,
+    );
+  }
+
+  return lines.join("\n");
+};
+
+export const libraryToMarkdown = (items: LibraryCdItem[]): string => {
+  const lines = [
+    `# musica2cd — CD Shopping List (${items.length})`,
+    "",
+    "| Artist | Album | Format | Country | Year | EAN | Tracks | Sources |",
+    "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+  ];
+
+  for (const item of items) {
+    const ed = item.canonicalEdition;
+    lines.push(
+      `| ${item.artist} | ${item.albumTitle} | ${ed?.format ?? "-"} | ${ed?.country ?? "-"} | ${ed?.year ?? "-"} | ${item.barcode ?? "-"} | ${item.matchedTracksCount} | ${item.sources.join(", ") || "-"} |`,
     );
   }
 

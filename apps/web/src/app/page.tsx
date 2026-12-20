@@ -1,10 +1,12 @@
 "use client";
 
 import { detectPlatformFromUrl } from "@musica2cd/shared";
-import { ArrowRight, Code2, Disc3, Layers, ShieldCheck } from "lucide-react";
+import { ArrowRight, Code2, Disc3, History, Layers, ShieldCheck, Trash2 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, type FormEvent } from "react";
 import { API_BASE_URL, submitPlaylistAnalysis } from "@/lib/api";
+import { useMusica2CdStore } from "@/lib/storage";
 
 const PLATFORM_LABELS: Record<string, { label: string; color: string }> = {
   spotify: { label: "Spotify detected", color: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" },
@@ -14,14 +16,16 @@ const PLATFORM_LABELS: Record<string, { label: string; color: string }> = {
 };
 
 const SAMPLES = [
-  { label: "Deezer Classics", url: "https://www.deezer.com/playlist/908622995" },
-  { label: "Spotify Rock Essentials", url: "https://open.spotify.com/playlist/37i9dQZF1DWXRqgorJj26U" },
+  { label: "Spotify Top 50", url: "https://open.spotify.com/playlist/37i9dQZEVXbMDoHDwVN2tF" },
+  { label: "Deezer Top 100", url: "https://www.deezer.com/playlist/3155776842" },
+  { label: "Tidal Pop Hits", url: "https://tidal.com/browse/playlist/36ea71a8-445e-41a4-82ab-6628c581535d" },
 ];
 
 export default function HomePage() {
   const router = useRouter();
+  const { history, hydrated, includeDiscogsFallback, setIncludeDiscogsFallback, deleteAnalysis, recordAnalysis } =
+    useMusica2CdStore();
   const [url, setUrl] = useState("");
-  const [includeDiscogs, setIncludeDiscogs] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -37,11 +41,12 @@ export default function HomePage() {
 
     setSubmitting(true);
     try {
-      const response = await submitPlaylistAnalysis(url.trim(), includeDiscogs);
+      const response = await submitPlaylistAnalysis(url.trim(), includeDiscogsFallback);
       if (response.cached) {
-        router.push(`/report?id=${encodeURIComponent(response.report.reportId)}`);
+        recordAnalysis(response.report);
+        router.push(`/report/?id=${encodeURIComponent(response.report.reportId)}`);
       } else {
-        router.push(`/report?job=${encodeURIComponent(response.jobId)}`);
+        router.push(`/report/?job=${encodeURIComponent(response.jobId)}`);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to submit playlist.");
@@ -50,8 +55,8 @@ export default function HomePage() {
   };
 
   return (
-    <div className="space-y-16">
-      <section className="mx-auto max-w-3xl space-y-6 pt-6 text-center">
+    <div className="space-y-12">
+      <section className="mx-auto max-w-3xl space-y-6 pt-4 text-center">
         <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1 text-xs font-medium text-[var(--accent)]">
           <Disc3 className="h-3.5 w-3.5" />
           No login required · Open REST API · Local MusicBrainz mirror
@@ -73,7 +78,7 @@ export default function HomePage() {
               type="text"
               value={url}
               onChange={e => setUrl(e.target.value)}
-              placeholder="https://open.spotify.com/playlist/... or deezer / tidal / apple"
+              placeholder="Paste playlist link…"
               className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 py-3 text-sm text-white placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
             />
             <button
@@ -113,8 +118,8 @@ export default function HomePage() {
             <label className="flex cursor-pointer items-center gap-2 text-[var(--text-muted)]">
               <input
                 type="checkbox"
-                checked={includeDiscogs}
-                onChange={e => setIncludeDiscogs(e.target.checked)}
+                checked={includeDiscogsFallback}
+                onChange={e => setIncludeDiscogsFallback(e.target.checked)}
                 className="accent-[var(--accent)]"
               />
               Use Discogs fallback if missing in MusicBrainz
@@ -124,6 +129,51 @@ export default function HomePage() {
           {error && <p className="pt-1 text-xs font-medium text-[var(--danger)]">{error}</p>}
         </form>
       </section>
+
+      {hydrated && history.length > 0 && (
+        <section className="mx-auto max-w-3xl space-y-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-white">
+            <History className="h-4 w-4 text-[var(--accent)]" />
+            Previous analyses
+          </div>
+          <div className="space-y-2.5">
+            {history.map(item => (
+              <div
+                key={item.reportId}
+                className="flex items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 transition hover:border-[var(--accent)]/50"
+              >
+                <Link href={`/report/?id=${encodeURIComponent(item.reportId)}`} className="flex min-w-0 flex-1 items-center gap-3">
+                  {item.playlistCoverUrl ? (
+                    <img
+                      src={item.playlistCoverUrl}
+                      alt={item.playlistTitle}
+                      className="h-12 w-12 shrink-0 rounded-lg border border-[var(--border)] object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+                      <Disc3 className="h-6 w-6 text-[var(--accent)]" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold text-white">{item.playlistTitle}</p>
+                    <p className="text-xs text-[var(--success)]">
+                      <span className="capitalize">{item.platform}</span> · {item.foundOnCdCount}/{item.totalAlbums} CD ({item.cdCoveragePercent}%)
+                    </p>
+                  </div>
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => deleteAnalysis(item.reportId)}
+                  aria-label={`Delete ${item.playlistTitle}`}
+                  className="rounded-lg p-2 text-[var(--text-muted)] transition hover:bg-[var(--bg)] hover:text-[var(--danger)]"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="grid gap-4 md:grid-cols-3">
         <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
@@ -167,7 +217,7 @@ export default function HomePage() {
         <pre className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 text-xs text-slate-300">
           {`curl -X POST ${API_BASE_URL}/v1/analyze \\
   -H "Content-Type: application/json" \\
-  -d '{"url": "https://www.deezer.com/playlist/908622995"}'
+  -d '{"url": "https://www.deezer.com/playlist/3155776842"}'
 
 curl "${API_BASE_URL}/v1/albums/lookup?artist=Pink+Floyd&album=The+Dark+Side+of+the+Moon"`}
         </pre>
