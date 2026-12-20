@@ -115,13 +115,16 @@ export const findReleaseGroupsByIsrcs = async (
 };
 
 /**
- * Stage 3: Case-insensitive Artist + Album lookup against musicbrainz.release_group.
+ * Stage 3: Full-text Artist + Album lookup using MusicBrainz's built-in GIN indexes
+ * (release_group_idx_txt, artist_credit_idx_txt) for ~5-100ms lookups over 4.7M+ release groups.
  */
 export const findReleaseGroupsByArtistAlbum = async (
   db: SqlExecutor,
   artist: string,
   album: string,
 ): Promise<ReleaseGroupCandidate[]> => {
+  if (!artist.trim() || !album.trim()) return [];
+
   const res = await db.query<{
     id: number;
     gid: string;
@@ -139,11 +142,11 @@ export const findReleaseGroupsByArtistAlbum = async (
     FROM musicbrainz.release_group rg
     JOIN musicbrainz.artist_credit ac ON ac.id = rg.artist_credit
     LEFT JOIN musicbrainz.release_group_primary_type rgpt ON rgpt.id = rg.type
-    WHERE LOWER(rg.name) = LOWER($1)
-      AND (LOWER(ac.name) = LOWER($2) OR LOWER(ac.name) LIKE LOWER($3))
+    WHERE musicbrainz.mb_simple_tsvector(rg.name::text) @@ plainto_tsquery('musicbrainz.mb_simple', $1)
+      AND musicbrainz.mb_simple_tsvector(ac.name::text) @@ plainto_tsquery('musicbrainz.mb_simple', $2)
     LIMIT 25
     `,
-    [album, artist, `${artist}%`],
+    [album, artist],
   );
 
   return res.rows.map(r => ({
