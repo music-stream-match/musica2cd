@@ -3,6 +3,8 @@
 import type { AlbumCdResult, AnalysisReport } from "@musica2cd/shared";
 import { useQuery } from "@tanstack/react-query";
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronUp,
@@ -21,6 +23,8 @@ import { fetchAnalysisJob, fetchAnalysisReport } from "@/lib/api";
 import { reportToCsv, reportToMarkdown, triggerDownload } from "@/lib/exporters";
 
 type FilterMode = "all" | "found" | "missing" | "audiophile";
+type SortBy = "playlist" | "artist" | "tracks";
+type SortDir = "asc" | "desc";
 
 const STORAGE_PREFIX = "musica2cd:owned:";
 
@@ -33,6 +37,8 @@ export const ReportView = () => {
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [genreFilter, setGenreFilter] = useState<string | null>(null);
   const [queryText, setQueryText] = useState("");
+  const [sortBy, setSortBy] = useState<SortBy>("playlist");
+  const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [ownedKeys, setOwnedKeys] = useState<Set<string>>(new Set());
@@ -105,18 +111,37 @@ export const ReportView = () => {
   const filteredAlbums = useMemo(() => {
     if (!report) return [];
     const q = queryText.trim().toLowerCase();
-    return report.albums.filter(album => {
-      if (filterMode === "found" && album.cdStatus !== "FOUND") return false;
-      if (filterMode === "missing" && album.cdStatus !== "NOT_FOUND_ON_CD") return false;
-      if (filterMode === "audiophile" && !album.hasAudiophileEdition) return false;
-      if (genreFilter && !album.genres.includes(genreFilter)) return false;
-      if (q) {
-        const hay = `${album.artist} ${album.albumTitle} ${album.canonicalEdition?.barcode ?? ""} ${album.canonicalEdition?.label ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [report, filterMode, genreFilter, queryText]);
+    const dirMultiplier = sortDir === "asc" ? 1 : -1;
+
+    return report.albums
+      .map((album, index) => ({ album, index }))
+      .filter(({ album }) => {
+        if (filterMode === "found" && album.cdStatus !== "FOUND") return false;
+        if (filterMode === "missing" && album.cdStatus !== "NOT_FOUND_ON_CD") return false;
+        if (filterMode === "audiophile" && !album.hasAudiophileEdition) return false;
+        if (genreFilter && !album.genres.includes(genreFilter)) return false;
+        if (q) {
+          const hay = `${album.artist} ${album.albumTitle} ${album.canonicalEdition?.barcode ?? ""} ${album.canonicalEdition?.label ?? ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        let cmp = 0;
+        if (sortBy === "playlist") {
+          cmp = a.index - b.index;
+        } else if (sortBy === "artist") {
+          cmp =
+            a.album.artist.localeCompare(b.album.artist, undefined, { sensitivity: "base" }) ||
+            a.album.albumTitle.localeCompare(b.album.albumTitle, undefined, { sensitivity: "base" });
+        } else {
+          cmp = a.album.playlistTracks.length - b.album.playlistTracks.length;
+        }
+        if (cmp !== 0) return cmp * dirMultiplier;
+        return a.index - b.index;
+      })
+      .map(({ album }) => album);
+  }, [report, filterMode, genreFilter, queryText, sortBy, sortDir]);
 
   if (!jobId && !reportId) {
     return (
@@ -313,15 +338,51 @@ export const ReportView = () => {
           ))}
         </div>
 
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            value={queryText}
-            onChange={e => setQueryText(e.target.value)}
-            placeholder="Filter artist, album, EAN, label..."
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] py-1.5 pr-3 pl-8 text-xs text-white placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:w-64"
-          />
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="flex items-center gap-1.5">
+            <select
+              value={sortBy}
+              onChange={e => {
+                const next = e.target.value as SortBy;
+                setSortBy(next);
+                setSortDir(next === "tracks" ? "desc" : "asc");
+              }}
+              aria-label="Sort albums by"
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
+            >
+              <option value="playlist">Playlist order</option>
+              <option value="artist">Artist name</option>
+              <option value="tracks">Matched tracks</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setSortDir(prev => (prev === "asc" ? "desc" : "asc"))}
+              title="Toggle sort direction"
+              aria-label={`Sort direction: ${sortDir.toUpperCase()}. Toggle sort direction`}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-white transition hover:border-[var(--accent)]"
+            >
+              {sortDir === "asc" ? (
+                <>
+                  <ArrowUp className="h-3.5 w-3.5 text-[var(--accent)]" /> ASC
+                </>
+              ) : (
+                <>
+                  <ArrowDown className="h-3.5 w-3.5 text-[var(--accent)]" /> DESC
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              value={queryText}
+              onChange={e => setQueryText(e.target.value)}
+              placeholder="Filter artist, album, EAN, label..."
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] py-1.5 pr-3 pl-8 text-xs text-white placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:w-56"
+            />
+          </div>
         </div>
       </div>
 
