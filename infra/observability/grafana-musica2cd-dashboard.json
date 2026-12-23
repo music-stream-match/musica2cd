@@ -1,0 +1,147 @@
+{
+  "uid": "musica2cd-traffic",
+  "title": "musica2cd — Rate Limiting & MusicBrainz",
+  "tags": ["musica2cd", "musicbrainz", "ratelimit"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Request Rate (req/s)",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "cde64674-38e9-4ad2-8dad-be87c03de834" },
+      "targets": [
+        { "expr": "sum(rate(musica2cd_http_requests_total[1m])) or vector(0)", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 2, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] } } }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Blocked Rate (429/s)",
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "cde64674-38e9-4ad2-8dad-be87c03de834" },
+      "targets": [
+        { "expr": "sum(rate(musica2cd_ratelimit_decisions_total{decision=~\"throttled|banned\"}[1m])) or vector(0)", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 2, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 0.05 }, { "color": "red", "value": 0.5 }] } } }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Active IPs (5m)",
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "cde64674-38e9-4ad2-8dad-be87c03de834" },
+      "targets": [
+        { "expr": "musica2cd_ratelimit_active_ips{window=\"5m\"}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] } } }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Active IPs (1h)",
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "cde64674-38e9-4ad2-8dad-be87c03de834" },
+      "targets": [
+        { "expr": "musica2cd_ratelimit_active_ips{window=\"1h\"}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "purple", "value": null }] } } }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Currently Banned IPs",
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "cde64674-38e9-4ad2-8dad-be87c03de834" },
+      "targets": [
+        { "expr": "musica2cd_ratelimit_blocked_ips", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] } } }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Analyze Cache Hit %",
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "cde64674-38e9-4ad2-8dad-be87c03de834" },
+      "targets": [
+        { "expr": "100 * (sum(increase(musica2cd_analyze_cache_total{result=\"hit\"}[1h])) / clamp_min(sum(increase(musica2cd_analyze_cache_total[1h])), 1))", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percent", "decimals": 1, "min": 0, "max": 100, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "yellow", "value": null }, { "color": "green", "value": 50 }] } } }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "HTTP Requests by Route & Status",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "cde64674-38e9-4ad2-8dad-be87c03de834" },
+      "targets": [
+        { "expr": "sum by (route, status_code) (rate(musica2cd_http_requests_total[1m]))", "legendFormat": "{{route}} [{{status_code}}]", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps" } }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Rate Limit Decisions",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "cde64674-38e9-4ad2-8dad-be87c03de834" },
+      "targets": [
+        { "expr": "sum by (tier, decision) (rate(musica2cd_ratelimit_decisions_total[1m]))", "legendFormat": "{{tier}} · {{decision}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps" } }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "MusicBrainz Lookup Latency (p50 / p95 / p99)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "cde64674-38e9-4ad2-8dad-be87c03de834" },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(musica2cd_mb_lookup_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p50", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(musica2cd_mb_lookup_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p95", "refId": "B" },
+        { "expr": "histogram_quantile(0.99, sum(rate(musica2cd_mb_lookup_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p99", "refId": "C" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Requests by Country (CF-IPCountry)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "cde64674-38e9-4ad2-8dad-be87c03de834" },
+      "targets": [
+        { "expr": "topk(10, sum by (country) (rate(musica2cd_http_requests_total[5m])))", "legendFormat": "{{country}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps" } }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "BullMQ Jobs by State",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "datasource": { "type": "prometheus", "uid": "cde64674-38e9-4ad2-8dad-be87c03de834" },
+      "targets": [
+        { "expr": "musica2cd_bullmq_jobs", "legendFormat": "{{state}}", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" } }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "API Memory (RSS) & Event Loop Lag",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "datasource": { "type": "prometheus", "uid": "cde64674-38e9-4ad2-8dad-be87c03de834" },
+      "targets": [
+        { "expr": "musica2cd_nodejs_process_resident_memory_bytes", "legendFormat": "RSS Memory", "refId": "A" },
+        { "expr": "musica2cd_nodejs_nodejs_eventloop_lag_seconds", "legendFormat": "Event Loop Lag (s)", "refId": "B" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [{ "matcher": { "id": "byName", "options": "Event Loop Lag (s)" }, "properties": [{ "id": "unit", "value": "s" }, { "id": "custom.axisPlacement", "value": "right" }] }] }
+    }
+  ]
+}

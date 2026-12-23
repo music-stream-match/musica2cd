@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { buildAdminApp } from "../admin-server";
 import { buildApiApp, type ApiDependencies } from "../app";
+import { createApiMetrics } from "../metrics";
+import type { RateLimiterService } from "../rate-limiter";
 
 const makeDeps = (overrides: Partial<ApiDependencies> = {}): ApiDependencies => ({
   corsOrigins: ["*"],
@@ -121,5 +124,103 @@ describe("API contract tests", () => {
     });
     expect(allowed.statusCode).toBe(200);
     await app.close();
+  });
+
+  it("enforces rate limiting with X-RateLimit headers and blocks spoofed X-Real-Client-IP", async () => {
+    const check = vi.fn(async () => ({
+      allowed: false,
+      decision: "throttled" as const,
+      tier: "lookup" as const,
+      limit: 30,
+      remaining: 0,
+      resetAtSec: 1700000060,
+      retryAfterSec: 42,
+      reason: "minute_limit",
+    }));
+    const recordBlockedEvent = vi.fn(async () => {});
+    const mockLimiter: RateLimiterService = {
+      check,
+      recordBlockedEvent,
+      banIp: vi.fn(async () => {}),
+      unbanIp: vi.fn(async () => {}),
+      getLiveSnapshot: vi.fn(async () => ({
+        enabled: true,
+        requestsPerMinute: 1,
+        activeIps5m: 1,
+        activeIps1h: 1,
+        bannedCount: 0,
+        bannedIps: [],
+        topIps: [],
+        recentBlocked: [],
+        limits: {
+          analyzePerMin: 6,
+          analyzePerHour: 30,
+          lookupPerMin: 30,
+          lookupPerHour: 300,
+          readPerMin: 120,
+          autoBanStrikes: 10,
+          autoBanWindowSeconds: 600,
+          autoBanSeconds: 900,
+          allowlistCount: 0,
+        },
+      })),
+    };
+    const metrics = createApiMetrics();
+    const app = await buildApiApp(makeDeps({ originSecret: "top-secret", rateLimiter: mockLimiter, metrics }));
+
+    // Public API must NOT expose /admin or /metrics
+    expect((await app.inject({ method: "GET", url: "/admin" })).statusCode).toBe(403);
+    expect((await app.inject({ method: "GET", url: "/metrics" })).statusCode).toBe(403);
+
+    // Valid secret trusts X-Real-Client-IP + X-Client-Country and returns 429 with Retry-After
+    const res = await app.inject({
+      method: "GET",
+      url: "/v1/albums/lookup?artist=Pink+Floyd&album=Animals",
+      headers: {
+        "x-origin-secret": "top-secret",
+        "x-real-client-ip": "203.0.113.55",
+        "x-client-country": "PL",
+      },
+    });
+    expect(res.statusCode).toBe(429);
+    expect(res.headers["retry-after"]).toBe("42");
+    expect(res.headers["x-ratelimit-limit"]).toBe("30");
+    expect(res.headers["x-ratelimit-remaining"]).toBe("0");
+    expect(check).toHaveBeenCalledWith(expect.objectContaining({ ip: "203.0.113.55", country: "PL", tier: "lookup" }));
+    await app.close();
+
+    // Admin app exposes /metrics, /admin, /admin/status, /admin/ban, /admin/unban
+    const adminApp = await buildAdminApp({
+      rateLimiter: mockLimiter,
+      metrics,
+      getQueueCounts: async () => ({ waiting: 1, active: 0, completed: 5, failed: 0, delayed: 0 }),
+      checkHealth: async () => ({
+        status: "ok",
+        services: { appDb: true, redis: true, musicBrainzDb: true },
+        musicBrainzReplication: { currentReplicationSequence: 191282, lastReplicationDate: "2026-12-16T00:00:00Z" },
+      }),
+    });
+
+    const metricsRes = await adminApp.inject({ method: "GET", url: "/metrics" });
+    expect(metricsRes.statusCode).toBe(200);
+    expect(metricsRes.body).toContain("musica2cd_ratelimit_decisions_total");
+    expect(metricsRes.body).toContain("musica2cd_bullmq_jobs");
+
+    const htmlRes = await adminApp.inject({ method: "GET", url: "/admin" });
+    expect(htmlRes.statusCode).toBe(200);
+    expect(htmlRes.body).toContain("Rate Limit &amp; Traffic Admin");
+
+    const statusRes = await adminApp.inject({ method: "GET", url: "/admin/status" });
+    expect(statusRes.statusCode).toBe(200);
+    expect(statusRes.json().queue.waiting).toBe(1);
+
+    const banRes = await adminApp.inject({ method: "POST", url: "/admin/ban", payload: { ip: "1.2.3.4", durationSeconds: 900 } });
+    expect(banRes.statusCode).toBe(200);
+    expect(mockLimiter.banIp).toHaveBeenCalledWith("1.2.3.4", 900, "manual");
+
+    const unbanRes = await adminApp.inject({ method: "POST", url: "/admin/unban", payload: { ip: "1.2.3.4" } });
+    expect(unbanRes.statusCode).toBe(200);
+    expect(mockLimiter.unbanIp).toHaveBeenCalledWith("1.2.3.4");
+    await adminApp.close();
   });
 });

@@ -41,6 +41,7 @@ const buildCorsHeaders = (request: Request, env: Env): Record<string, string> =>
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Accept",
+    "Access-Control-Expose-Headers": "X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After, X-Edge-Cache",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
@@ -77,7 +78,7 @@ export const handleEdgeRequest = async (
   const url = new URL(request.url);
   const clientIp = request.headers.get("CF-Connecting-IP") ?? request.headers.get("X-Forwarded-For") ?? "local";
   const isAnalyze = request.method === "POST" && url.pathname === "/v1/analyze";
-  const limit = Number(isAnalyze ? env.ANALYZE_RATE_LIMIT_PER_MIN ?? 10 : env.READ_RATE_LIMIT_PER_MIN ?? 120);
+  const limit = Number(isAnalyze ? env.ANALYZE_RATE_LIMIT_PER_MIN ?? 20 : env.READ_RATE_LIMIT_PER_MIN ?? 240);
   const bucketKey = `${isAnalyze ? "analyze" : "read"}:${clientIp}`;
 
   const rate = checkRateLimit(bucketKey, limit);
@@ -109,10 +110,17 @@ export const handleEdgeRequest = async (
     }
   }
 
+  const cfCountry =
+    request.headers.get("CF-IPCountry") ??
+    ((request as Request & { cf?: { country?: string } }).cf?.country) ??
+    "XX";
+
   const originBase = env.ORIGIN_API_URL.replace(/\/+$/, "");
   const upstreamUrl = `${originBase}${url.pathname}${url.search}`;
   const upstreamHeaders = new Headers(request.headers);
   upstreamHeaders.delete("host");
+  upstreamHeaders.set("X-Real-Client-IP", clientIp);
+  upstreamHeaders.set("X-Client-Country", cfCountry.toUpperCase());
   if (env.ORIGIN_SECRET) {
     upstreamHeaders.set("X-Origin-Secret", env.ORIGIN_SECRET);
   }

@@ -13,14 +13,18 @@ import {
   type AnalysisReport,
   type StreamingPlatform,
 } from "@musica2cd/shared";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
+import type { ApiMetrics } from "./metrics.js";
+import type { RateLimiterService, RateLimitTier } from "./rate-limiter.js";
 
 export interface ApiDependencies {
   originSecret?: string;
   corsOrigins: string[];
   reportCacheHours: number;
+  rateLimiter?: RateLimiterService;
+  metrics?: ApiMetrics;
   findFreshReport(platform: StreamingPlatform, playlistId: string, maxAgeHours: number): Promise<AnalysisReport | null>;
   createAndEnqueueJob(input: {
     platform: StreamingPlatform;
@@ -91,17 +95,112 @@ export const buildApiApp = async (deps: ApiDependencies): Promise<FastifyInstanc
     uiConfig: { docExpansion: "list", deepLinking: true },
   });
 
-  // Optional Cloudflare Worker shared secret enforcement (keeps tunnel inaccessible directly).
-  if (deps.originSecret) {
-    app.addHook("onRequest", async (req, reply) => {
-      if (req.url === "/v1/health" || req.url.startsWith("/v1/docs") || req.url === "/v1/openapi.json") {
-        return;
+  // Track per-request context for rate limiting and Prometheus metrics.
+  const requestStartMap = new WeakMap<FastifyRequest, { startNs: bigint; tier: string; route: string; country: string }>();
+
+  const headerValue = (val: string | string[] | undefined): string | undefined => {
+    if (!val) return undefined;
+    return Array.isArray(val) ? val[0] : val;
+  };
+
+  const classifyRequest = (method: string, pathname: string): { tier: RateLimitTier | "exempt"; route: string } => {
+    if (pathname === "/v1/health" || pathname.startsWith("/v1/docs") || pathname === "/v1/openapi.json") {
+      return { tier: "exempt", route: pathname.startsWith("/v1/docs") ? "/v1/docs" : pathname };
+    }
+    if (method === "POST" && pathname === "/v1/analyze") {
+      return { tier: "analyze", route: "/v1/analyze" };
+    }
+    if (method === "GET" && pathname === "/v1/albums/lookup") {
+      return { tier: "lookup", route: "/v1/albums/lookup" };
+    }
+    if (pathname.startsWith("/v1/reports/")) {
+      return { tier: "read", route: "/v1/reports/:id" };
+    }
+    if (pathname.startsWith("/v1/jobs/")) {
+      return { tier: "read", route: "/v1/jobs/:id" };
+    }
+    return { tier: "read", route: pathname };
+  };
+
+  const resolveClientContext = (req: FastifyRequest, hasValidOriginSecret: boolean): { ip: string; country: string } => {
+    const trustedIp = hasValidOriginSecret ? headerValue(req.headers["x-real-client-ip"]) : undefined;
+    const rawIp =
+      trustedIp?.split(",")[0]?.trim() ||
+      headerValue(req.headers["cf-connecting-ip"])?.trim() ||
+      req.ip ||
+      "unknown";
+    const trustedCountry = hasValidOriginSecret ? headerValue(req.headers["x-client-country"]) : undefined;
+    const rawCountry =
+      trustedCountry?.trim() ||
+      headerValue(req.headers["cf-ipcountry"])?.trim() ||
+      "XX";
+    return { ip: rawIp, country: rawCountry.toUpperCase().slice(0, 8) || "XX" };
+  };
+
+  app.addHook("onRequest", async (req, reply) => {
+    const pathname = (req.url.split("?")[0] ?? req.url) || "/";
+    const { tier, route } = classifyRequest(req.method, pathname);
+    const hasValidSecret = !deps.originSecret || req.headers["x-origin-secret"] === deps.originSecret;
+    const { ip, country } = resolveClientContext(req, hasValidSecret);
+
+    requestStartMap.set(req, { startNs: process.hrtime.bigint(), tier, route, country });
+
+    // Optional Cloudflare Worker shared secret enforcement (keeps tunnel inaccessible directly).
+    if (deps.originSecret && tier !== "exempt" && req.headers["x-origin-secret"] !== deps.originSecret) {
+      if (deps.rateLimiter) {
+        deps.rateLimiter
+          .recordBlockedEvent({
+            ip,
+            country,
+            method: req.method,
+            path: pathname,
+            tier,
+            statusCode: 403,
+            reason: "invalid_origin_secret",
+          })
+          .catch(() => {});
       }
-      if (req.headers["x-origin-secret"] !== deps.originSecret) {
-        return reply.status(403).send({ error: "Forbidden: invalid origin secret" });
+      return reply.status(403).send({ error: "Forbidden: invalid origin secret" });
+    }
+
+    if (deps.rateLimiter && tier !== "exempt") {
+      const decision = await deps.rateLimiter.check({
+        ip,
+        country,
+        tier,
+        method: req.method,
+        path: pathname,
+      });
+
+      reply.header("X-RateLimit-Limit", String(decision.limit));
+      reply.header("X-RateLimit-Remaining", String(decision.remaining));
+      reply.header("X-RateLimit-Reset", String(decision.resetAtSec));
+      deps.metrics?.rateLimitDecisionsTotal.inc({ tier, decision: decision.decision });
+
+      if (!decision.allowed) {
+        reply.header("Retry-After", String(decision.retryAfterSec));
+        return reply.status(429).send({
+          error: "Rate limit exceeded. Please retry shortly.",
+          retryAfterSec: decision.retryAfterSec,
+          reason: decision.reason ?? "rate_limit",
+        });
       }
+    }
+  });
+
+  app.addHook("onResponse", async (req, reply) => {
+    if (!deps.metrics) return;
+    const ctx = requestStartMap.get(req);
+    if (!ctx) return;
+    const durationSec = Number(process.hrtime.bigint() - ctx.startNs) / 1e9;
+    deps.metrics.httpRequestsTotal.inc({
+      tier: ctx.tier,
+      route: ctx.route,
+      status_code: String(reply.statusCode),
+      country: ctx.country,
     });
-  }
+    deps.metrics.httpRequestDurationSeconds.observe({ tier: ctx.tier, route: ctx.route }, durationSec);
+  });
 
   app.get("/v1/openapi.json", { schema: { hide: true } }, async (_req, reply) => {
     reply.header("Cache-Control", "public, max-age=3600");
@@ -153,9 +252,13 @@ export const buildApiApp = async (deps: ApiDependencies): Promise<FastifyInstanc
       if (!req.body.forceRefresh) {
         const cached = await deps.findFreshReport(parsed.platform, parsed.playlistId, deps.reportCacheHours);
         if (cached) {
+          deps.metrics?.analyzeCacheTotal.inc({ result: "hit" });
           reply.header("Cache-Control", "public, max-age=3600");
           return reply.status(200).send({ cached: true, report: cached });
         }
+        deps.metrics?.analyzeCacheTotal.inc({ result: "miss" });
+      } else {
+        deps.metrics?.analyzeCacheTotal.inc({ result: "miss" });
       }
 
       const job = await deps.createAndEnqueueJob({
@@ -237,6 +340,7 @@ export const buildApiApp = async (deps: ApiDependencies): Promise<FastifyInstanc
       const albumTitle = req.query.album ?? "";
       const cleaned = stripAlbumEditionSuffix(albumTitle);
 
+      const mbStartNs = process.hrtime.bigint();
       const result = await deps.lookupAlbum({
         artist,
         albumTitle,
@@ -246,6 +350,13 @@ export const buildApiApp = async (deps: ApiDependencies): Promise<FastifyInstanc
         isrcs: req.query.isrc ? [req.query.isrc] : undefined,
         includeDiscogsFallback: req.query.includeDiscogsFallback,
       });
+      if (deps.metrics) {
+        const mbDurationSec = Number(process.hrtime.bigint() - mbStartNs) / 1e9;
+        deps.metrics.mbLookupDurationSeconds.observe(
+          { method: result.matchMethod, status: result.cdStatus },
+          mbDurationSec,
+        );
+      }
 
       reply.header("Cache-Control", "public, max-age=86400");
       return reply.send({
