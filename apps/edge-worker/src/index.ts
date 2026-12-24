@@ -1,3 +1,5 @@
+import { matchAllowedApiRoute } from "./route-allowlist";
+
 export interface Env {
   ORIGIN_API_URL: string;
   ORIGIN_SECRET?: string;
@@ -70,12 +72,37 @@ export const handleEdgeRequest = async (
   fetchImpl: typeof fetch = fetch,
 ): Promise<Response> => {
   const corsHeaders = buildCorsHeaders(request, env);
+  const url = new URL(request.url);
+  const routeMatch = matchAllowedApiRoute(request.method, url.pathname);
 
-  if (request.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: corsHeaders });
+  if (!routeMatch.allowed) {
+    if (routeMatch.statusCode === 405) {
+      return new Response(JSON.stringify({ error: "Method not allowed" }), {
+        status: 405,
+        headers: {
+          ...corsHeaders,
+          "Content-Type": "application/json",
+          Allow: routeMatch.allow,
+          "Cache-Control": "no-store",
+          "X-Edge-Blocked": "disallowed-method",
+        },
+      });
+    }
+    return new Response(JSON.stringify({ error: "Not found" }), {
+      status: 404,
+      headers: {
+        ...corsHeaders,
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "X-Edge-Blocked": "disallowed-path",
+      },
+    });
   }
 
-  const url = new URL(request.url);
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: { ...corsHeaders, Allow: routeMatch.allow } });
+  }
+
   const clientIp = request.headers.get("CF-Connecting-IP") ?? request.headers.get("X-Forwarded-For") ?? "local";
   const isAnalyze = request.method === "POST" && url.pathname === "/v1/analyze";
   const limit = Number(isAnalyze ? env.ANALYZE_RATE_LIMIT_PER_MIN ?? 20 : env.READ_RATE_LIMIT_PER_MIN ?? 240);

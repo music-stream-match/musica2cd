@@ -17,7 +17,8 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import type { ApiMetrics } from "./metrics.js";
-import type { RateLimiterService, RateLimitTier } from "./rate-limiter.js";
+import type { RateLimiterService } from "./rate-limiter.js";
+import { matchAllowedApiRoute } from "./route-allowlist.js";
 
 export interface ApiDependencies {
   originSecret?: string;
@@ -103,25 +104,6 @@ export const buildApiApp = async (deps: ApiDependencies): Promise<FastifyInstanc
     return Array.isArray(val) ? val[0] : val;
   };
 
-  const classifyRequest = (method: string, pathname: string): { tier: RateLimitTier | "exempt"; route: string } => {
-    if (pathname === "/v1/health" || pathname.startsWith("/v1/docs") || pathname === "/v1/openapi.json") {
-      return { tier: "exempt", route: pathname.startsWith("/v1/docs") ? "/v1/docs" : pathname };
-    }
-    if (method === "POST" && pathname === "/v1/analyze") {
-      return { tier: "analyze", route: "/v1/analyze" };
-    }
-    if (method === "GET" && pathname === "/v1/albums/lookup") {
-      return { tier: "lookup", route: "/v1/albums/lookup" };
-    }
-    if (pathname.startsWith("/v1/reports/")) {
-      return { tier: "read", route: "/v1/reports/:id" };
-    }
-    if (pathname.startsWith("/v1/jobs/")) {
-      return { tier: "read", route: "/v1/jobs/:id" };
-    }
-    return { tier: "read", route: pathname };
-  };
-
   const resolveClientContext = (req: FastifyRequest, hasValidOriginSecret: boolean): { ip: string; country: string } => {
     const trustedIp = hasValidOriginSecret ? headerValue(req.headers["x-real-client-ip"]) : undefined;
     const rawIp =
@@ -139,14 +121,14 @@ export const buildApiApp = async (deps: ApiDependencies): Promise<FastifyInstanc
 
   app.addHook("onRequest", async (req, reply) => {
     const pathname = (req.url.split("?")[0] ?? req.url) || "/";
-    const { tier, route } = classifyRequest(req.method, pathname);
+    const routeMatch = matchAllowedApiRoute(req.method, pathname);
     const hasValidSecret = !deps.originSecret || req.headers["x-origin-secret"] === deps.originSecret;
     const { ip, country } = resolveClientContext(req, hasValidSecret);
+    const tier = routeMatch.allowed ? routeMatch.tier : "blocked";
 
-    requestStartMap.set(req, { startNs: process.hrtime.bigint(), tier, route, country });
+    requestStartMap.set(req, { startNs: process.hrtime.bigint(), tier, route: routeMatch.normalizedRoute, country });
 
-    // Optional Cloudflare Worker shared secret enforcement (keeps tunnel inaccessible directly).
-    if (deps.originSecret && tier !== "exempt" && req.headers["x-origin-secret"] !== deps.originSecret) {
+    if (!routeMatch.allowed) {
       if (deps.rateLimiter) {
         deps.rateLimiter
           .recordBlockedEvent({
@@ -154,7 +136,31 @@ export const buildApiApp = async (deps: ApiDependencies): Promise<FastifyInstanc
             country,
             method: req.method,
             path: pathname,
-            tier,
+            tier: "blocked",
+            statusCode: routeMatch.statusCode,
+            reason: routeMatch.reason,
+          })
+          .catch(() => {});
+      }
+      if (routeMatch.statusCode === 405) {
+        reply.header("Allow", routeMatch.allow);
+        return reply.status(405).send({ error: "Method not allowed" });
+      }
+      return reply.status(404).send({ error: "Not found" });
+    }
+
+    const skipAuthAndRateLimit = routeMatch.tier === "exempt" || req.method === "OPTIONS";
+
+    // Optional Cloudflare Worker shared secret enforcement (keeps tunnel inaccessible directly).
+    if (deps.originSecret && !skipAuthAndRateLimit && req.headers["x-origin-secret"] !== deps.originSecret) {
+      if (deps.rateLimiter) {
+        deps.rateLimiter
+          .recordBlockedEvent({
+            ip,
+            country,
+            method: req.method,
+            path: pathname,
+            tier: routeMatch.tier,
             statusCode: 403,
             reason: "invalid_origin_secret",
           })
@@ -163,11 +169,11 @@ export const buildApiApp = async (deps: ApiDependencies): Promise<FastifyInstanc
       return reply.status(403).send({ error: "Forbidden: invalid origin secret" });
     }
 
-    if (deps.rateLimiter && tier !== "exempt") {
+    if (deps.rateLimiter && !skipAuthAndRateLimit && routeMatch.tier !== "exempt") {
       const decision = await deps.rateLimiter.check({
         ip,
         country,
-        tier,
+        tier: routeMatch.tier,
         method: req.method,
         path: pathname,
       });
@@ -175,7 +181,7 @@ export const buildApiApp = async (deps: ApiDependencies): Promise<FastifyInstanc
       reply.header("X-RateLimit-Limit", String(decision.limit));
       reply.header("X-RateLimit-Remaining", String(decision.remaining));
       reply.header("X-RateLimit-Reset", String(decision.resetAtSec));
-      deps.metrics?.rateLimitDecisionsTotal.inc({ tier, decision: decision.decision });
+      deps.metrics?.rateLimitDecisionsTotal.inc({ tier: routeMatch.tier, decision: decision.decision });
 
       if (!decision.allowed) {
         reply.header("Retry-After", String(decision.retryAfterSec));

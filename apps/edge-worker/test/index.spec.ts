@@ -63,4 +63,92 @@ describe("edge-worker", () => {
     expect(blocked.status).toBe(429);
     expect(blocked.headers.get("Retry-After")).toBeTruthy();
   });
+
+  it("blocks disallowed/scanner paths at edge with 404 without calling origin", async () => {
+    const mockFetch = vi.fn(async () => new Response("should not happen", { status: 200 }));
+    const blockedPaths = [
+      { method: "GET", path: "/.env" },
+      { method: "GET", path: "/.git/config" },
+      { method: "GET", path: "/config.php" },
+      { method: "GET", path: "/js/twint_ch.js" },
+      { method: "GET", path: "/" },
+      { method: "GET", path: "/favicon.ico" },
+      { method: "GET", path: "/v1/jobs/../../.env" },
+      { method: "GET", path: "/v1/jobs/%2e%2e/secret" },
+      { method: "GET", path: "/v1/docs/.env" },
+      { method: "OPTIONS", path: "/.env" },
+    ];
+
+    for (const { method, path } of blockedPaths) {
+      const req = new Request(`https://api.musica2cd.mobulum.com${path}`, {
+        method,
+        headers: { "CF-Connecting-IP": "45.138.12.16" },
+      });
+      const res = await handleEdgeRequest(req, baseEnv, undefined, mockFetch);
+      expect(res.status, `${method} ${path}`).toBe(404);
+      expect(res.headers.get("X-Edge-Blocked")).toBe("disallowed-path");
+    }
+
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("blocks disallowed HTTP methods on valid paths at edge with 405 and Allow header", async () => {
+    const mockFetch = vi.fn(async () => new Response("should not happen", { status: 200 }));
+    const disallowed = [
+      { method: "GET", path: "/v1/analyze", allow: "POST, OPTIONS" },
+      { method: "DELETE", path: "/v1/analyze", allow: "POST, OPTIONS" },
+      { method: "POST", path: "/v1/albums/lookup", allow: "GET, HEAD, OPTIONS" },
+      { method: "PUT", path: "/v1/reports/abc123", allow: "GET, HEAD, OPTIONS" },
+      { method: "DELETE", path: "/v1/health", allow: "GET, HEAD, OPTIONS" },
+    ];
+
+    for (const { method, path, allow } of disallowed) {
+      const req = new Request(`https://api.musica2cd.mobulum.com${path}`, {
+        method,
+        headers: { "CF-Connecting-IP": "45.138.12.16" },
+      });
+      const res = await handleEdgeRequest(req, baseEnv, undefined, mockFetch);
+      expect(res.status, `${method} ${path}`).toBe(405);
+      expect(res.headers.get("Allow")).toBe(allow);
+      expect(res.headers.get("X-Edge-Blocked")).toBe("disallowed-method");
+    }
+
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("allows all documented API routes and CORS preflight on allowed paths", async () => {
+    const mockFetch = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const allowed = [
+      { method: "GET", path: "/v1/health" },
+      { method: "GET", path: "/v1/docs" },
+      { method: "GET", path: "/v1/docs/static/index.html" },
+      { method: "GET", path: "/v1/openapi.json" },
+      { method: "GET", path: "/v1/jobs/11111111-1111-4111-8111-111111111111" },
+      { method: "GET", path: "/v1/reports/abc123" },
+      { method: "GET", path: "/v1/albums/lookup?artist=Pink+Floyd&album=Animals" },
+      { method: "POST", path: "/v1/analyze" },
+    ];
+
+    for (const { method, path } of allowed) {
+      const req = new Request(`https://api.musica2cd.mobulum.com${path}`, {
+        method,
+        headers: { "CF-Connecting-IP": "203.0.113.10" },
+      });
+      const res = await handleEdgeRequest(req, baseEnv, undefined, mockFetch);
+      expect(res.status, `${method} ${path}`).toBe(200);
+    }
+
+    const preflight = await handleEdgeRequest(
+      new Request("https://api.musica2cd.mobulum.com/v1/analyze", {
+        method: "OPTIONS",
+        headers: { Origin: "https://musica2cd.mobulum.com" },
+      }),
+      baseEnv,
+      undefined,
+      mockFetch,
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("Allow")).toBe("POST, OPTIONS");
+    expect(mockFetch).toHaveBeenCalledTimes(allowed.length);
+  });
 });

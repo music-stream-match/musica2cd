@@ -3,6 +3,7 @@ import { buildAdminApp } from "../admin-server";
 import { buildApiApp, type ApiDependencies } from "../app";
 import { createApiMetrics } from "../metrics";
 import type { RateLimiterService } from "../rate-limiter";
+import { matchAllowedApiRoute } from "../route-allowlist";
 
 const makeDeps = (overrides: Partial<ApiDependencies> = {}): ApiDependencies => ({
   corsOrigins: ["*"],
@@ -169,8 +170,8 @@ describe("API contract tests", () => {
     const app = await buildApiApp(makeDeps({ originSecret: "top-secret", rateLimiter: mockLimiter, metrics }));
 
     // Public API must NOT expose /admin or /metrics
-    expect((await app.inject({ method: "GET", url: "/admin" })).statusCode).toBe(403);
-    expect((await app.inject({ method: "GET", url: "/metrics" })).statusCode).toBe(403);
+    expect((await app.inject({ method: "GET", url: "/admin" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: "/metrics" })).statusCode).toBe(404);
 
     // Valid secret trusts X-Real-Client-IP + X-Client-Country and returns 429 with Retry-After
     const res = await app.inject({
@@ -222,5 +223,101 @@ describe("API contract tests", () => {
     expect(unbanRes.statusCode).toBe(200);
     expect(mockLimiter.unbanIp).toHaveBeenCalledWith("1.2.3.4");
     await adminApp.close();
+  });
+
+  it("rejects scanner paths and disallowed methods and collapses Prometheus route labels to unmatched", async () => {
+    const check = vi.fn(async () => ({
+      allowed: true,
+      decision: "allowed" as const,
+      tier: "read" as const,
+      limit: 120,
+      remaining: 119,
+      resetAtSec: 1700000060,
+      retryAfterSec: 0,
+    }));
+    const recordBlockedEvent = vi.fn(async () => {});
+    const mockLimiter: RateLimiterService = {
+      check,
+      recordBlockedEvent,
+      banIp: vi.fn(async () => {}),
+      unbanIp: vi.fn(async () => {}),
+      getLiveSnapshot: vi.fn(async () => ({
+        enabled: true,
+        requestsPerMinute: 0,
+        activeIps5m: 0,
+        activeIps1h: 0,
+        bannedCount: 0,
+        bannedIps: [],
+        topIps: [],
+        recentBlocked: [],
+        limits: {
+          analyzePerMin: 6,
+          analyzePerHour: 30,
+          lookupPerMin: 30,
+          lookupPerHour: 300,
+          readPerMin: 120,
+          autoBanStrikes: 10,
+          autoBanWindowSeconds: 600,
+          autoBanSeconds: 900,
+          allowlistCount: 0,
+        },
+      })),
+    };
+    const metrics = createApiMetrics();
+    const app = await buildApiApp(makeDeps({ originSecret: "top-secret", rateLimiter: mockLimiter, metrics }));
+
+    const blockedPaths = [
+      { url: "/.env", expectedPath: "/.env" },
+      { url: "/.git/config", expectedPath: "/.git/config" },
+      { url: "/js/twint_ch.js", expectedPath: "/js/twint_ch.js" },
+      { url: "/v1/jobs/../../.env", expectedPath: "/.env" },
+      { url: "/v1/jobs/%2e%2e/secret", expectedPath: "/v1/secret" },
+    ];
+    for (const { url, expectedPath } of blockedPaths) {
+      const res = await app.inject({ method: "GET", url });
+      expect(res.statusCode, url).toBe(404);
+      expect(recordBlockedEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: expectedPath,
+          statusCode: 404,
+          reason: "disallowed_path",
+        }),
+      );
+    }
+
+    expect(matchAllowedApiRoute("GET", "/v1/jobs/%2e%2e/secret")).toEqual({
+      allowed: false,
+      statusCode: 404,
+      normalizedRoute: "unmatched",
+      reason: "disallowed_path",
+    });
+
+    const wrongMethods = [
+      { method: "GET" as const, url: "/v1/analyze", allow: "POST, OPTIONS" },
+      { method: "DELETE" as const, url: "/v1/reports/abc123", allow: "GET, HEAD, OPTIONS" },
+      { method: "POST" as const, url: "/v1/health", allow: "GET, HEAD, OPTIONS" },
+    ];
+    for (const { method, url, allow } of wrongMethods) {
+      const res = await app.inject({ method, url });
+      expect(res.statusCode, `${method} ${url}`).toBe(405);
+      expect(res.headers.allow).toBe(allow);
+      expect(recordBlockedEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method,
+          path: url,
+          statusCode: 405,
+          reason: "disallowed_method",
+        }),
+      );
+    }
+
+    expect(check).not.toHaveBeenCalled();
+
+    const metricsOutput = await metrics.register.metrics();
+    expect(metricsOutput).toContain('route="unmatched"');
+    expect(metricsOutput).not.toContain('route="/.env"');
+    expect(metricsOutput).not.toContain('route="/.git/config"');
+    expect(metricsOutput).not.toContain('route="/js/twint_ch.js"');
+    await app.close();
   });
 });
